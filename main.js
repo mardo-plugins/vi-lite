@@ -278,7 +278,9 @@ function readMotion(keys, i) {
   if (k === "g") {
     if (keys[i + 1] === undefined) return "more";
     const g = keys[i + 1];
-    if (g === "g" || g === "e" || g === "E" || g === "_") return {m: "g" + g, next: i + 2};
+    if (["g", "e", "E", "_", "j", "k", "0", "$", "^", "down", "up", "home", "end"].includes(g)) {
+      return {m: "g" + g, next: i + 2};
+    }
     return null;
   }
   const MOTIONS = [
@@ -295,7 +297,11 @@ function escapeRegex(s) {
 }
 
 export function onLoad({mardo, doc, settings}) {
-  const isViewMode = () => mardo.editorInfo({editor: doc.id})?.mode === "view";
+  const editorMode = () => mardo.editorInfo({editor: doc.id})?.mode ?? "renderedEdit";
+  const isViewMode = () => editorMode() === "view";
+  const isSourceMode = () => editorMode() === "sourceCode";
+  const hasVisualOffset = typeof doc.visualOffset === "function";
+  const useVisualLines = () => hasVisualOffset && settings?.visualLines !== false;
   const initialMode = () => (!isViewMode() && settings?.startInInsertMode ? "insert" : "normal");
   // Mardo 1.2.0–1.2.1 rendered `caret-shape: block` as an opaque capsule pill;
   // fall back to `underline` on those releases so glyphs stay 100% legible, and
@@ -308,6 +314,7 @@ export function onLoad({mardo, doc, settings}) {
     disabled: false,
     keys: [],
     wantCol: null,
+    visualGoal: null,
     expectedSelection: null,
     expectedVersion: doc.version,
     insert: null,
@@ -421,28 +428,128 @@ export function onLoad({mardo, doc, settings}) {
     return view(doc, first).firstNonBlank(first);
   }
 
+  function visualVertical(v, p, down, count, op) {
+    if (!hasVisualOffset) return null;
+    const dir = down ? "down" : "up";
+    let cur = bound(p);
+    let goal = state.visualGoal ?? undefined;
+    let stepped = 0;
+    for (let n = 0; n < count; n++) {
+      const res = doc.visualOffset({from: cur, to: dir, goal});
+      if (!res) break;
+      goal = res.goal;
+      if (res.offset === cur) {
+        stepped = count;
+        break;
+      }
+      cur = res.offset;
+      stepped++;
+    }
+    if (stepped === 0) return null;
+    const colFallback = state.wantCol ?? (p - v.lineStart(p));
+    if (stepped < count) {
+      const curLine = doc.lineAt({offset: bound(cur)});
+      const target = lineInfoByZeroIndex(curLine.line + (down ? (count - stepped) : -(count - stepped)));
+      const w = view(doc, target.range[0], target.range[1]);
+      return {
+        to: w.column(target.range[0], colFallback),
+        far: true,
+        vertical: true,
+        keepCol: colFallback,
+        keepVisualGoal: goal ?? null,
+      };
+    }
+    let to = cur;
+    if (!op && state.mode === "normal") {
+      const line = doc.lineAt({offset: bound(to)});
+      if (to === line.range[1] && to > line.range[0]) {
+        const left = doc.visualOffset({from: to, to: "left"});
+        if (left && left.offset >= line.range[0] && left.offset < to) to = left.offset;
+        else to = view(doc, line.range[0], line.range[1]).prevChar(to);
+      } else if (!isSourceMode()) {
+        const rowStart = doc.visualOffset({from: to, to: "lineStart"});
+        const rowEnd = doc.visualOffset({from: to, to: "lineEnd"});
+        if (rowStart && rowEnd && rowEnd.offset > rowStart.offset && to === rowEnd.offset) {
+          const left = doc.visualOffset({from: to, to: "left"});
+          if (left && left.offset >= rowStart.offset && left.offset < to) to = left.offset;
+        }
+      }
+    }
+    return {
+      to,
+      far: true,
+      vertical: true,
+      keepCol: colFallback,
+      keepVisualGoal: goal ?? null,
+    };
+  }
+
   function move(v, p, {m, arg}, count, op, counted = false) {
     const col = p - v.lineStart(p);
     const repeat = (fn) => { let q = p; for (let n = 0; n < count; n++) q = fn(q); return q; };
     switch (m) {
       case "h": case "left": case "backspace": {
+        if (!op && hasVisualOffset && !isSourceMode()) {
+          let q = bound(p);
+          const s = v.lineStart(p);
+          const allowWrap = m === "backspace";
+          for (let n = 0; n < count; n++) {
+            const step = doc.visualOffset({from: q, to: "left"});
+            if (!step || step.offset >= q) break;
+            if (!allowWrap && step.offset < s) break;
+            q = step.offset;
+          }
+          return {to: q};
+        }
         let q = p;
         const s = v.lineStart(p);
         for (let n = 0; n < count && q > s; n++) q = v.prevChar(q);
         return {to: q};
       }
       case "l": case "right": case "space": {
+        if (!op && hasVisualOffset && !isSourceMode()) {
+          let q = bound(p);
+          const lineEnd = v.lineEnd(p);
+          const allowWrap = m === "space";
+          const normal = state.mode === "normal";
+          for (let n = 0; n < count; n++) {
+            const step = doc.visualOffset({from: q, to: "right"});
+            if (!step || step.offset <= q) break;
+            if (!allowWrap && (step.offset > lineEnd || (normal && step.offset === lineEnd))) break;
+            q = step.offset;
+          }
+          return {to: q};
+        }
         let q = p;
         const limit = op ? v.lineEnd(p) : v.lastChar(p);
         for (let n = 0; n < count && q < limit; n++) q = v.nextChar(q);
         return {to: Math.min(q, limit)};
       }
-      case "j": case "down": case "k": case "up": case "enter": case "+": case "-": {
-        const down = m === "j" || m === "down" || m === "enter" || m === "+";
+      case "gj": case "gdown": case "gk": case "gup": {
+        const down = m === "gj" || m === "gdown";
+        const vis = visualVertical(v, p, down, count, op);
+        if (vis) return vis;
         const cur = doc.lineAt({offset: bound(p)});
         const target = lineInfoByZeroIndex(cur.line + (down ? count : -count));
         const w = view(doc, target.range[0], target.range[1]);
+        const desiredCol = state.wantCol ?? col;
+        return {
+          to: w.column(target.range[0], desiredCol),
+          far: true,
+          vertical: true,
+          keepCol: desiredCol,
+        };
+      }
+      case "j": case "down": case "k": case "up": case "enter": case "+": case "-": {
+        const down = m === "j" || m === "down" || m === "enter" || m === "+";
         const firstNB = m === "enter" || m === "+" || m === "-";
+        if (!op && !firstNB && useVisualLines()) {
+          const vis = visualVertical(v, p, down, count, null);
+          if (vis) return vis;
+        }
+        const cur = doc.lineAt({offset: bound(p)});
+        const target = lineInfoByZeroIndex(cur.line + (down ? count : -count));
+        const w = view(doc, target.range[0], target.range[1]);
         const desiredCol = state.wantCol ?? col;
         return {
           to: firstNB ? w.firstNonBlank(target.range[0]) : w.column(target.range[0], desiredCol),
@@ -453,21 +560,94 @@ export function onLoad({mardo, doc, settings}) {
         };
       }
       case "0": case "home": return {to: v.lineStart(p)};
+      case "g0": case "ghome": {
+        const res = hasVisualOffset ? doc.visualOffset({from: bound(p), to: "lineStart"}) : null;
+        return {to: res ? res.offset : v.lineStart(p)};
+      }
       case "^": return {to: v.firstNonBlank(p)};
+      case "g^": {
+        const startRes = hasVisualOffset ? doc.visualOffset({from: bound(p), to: "lineStart"}) : null;
+        const endRes = hasVisualOffset ? doc.visualOffset({from: bound(p), to: "lineEnd"}) : null;
+        if (!startRes || !endRes) return {to: v.firstNonBlank(p)};
+        const w = view(doc, startRes.offset, endRes.offset);
+        let q = startRes.offset;
+        while (q < endRes.offset && /[ \t]/.test(w.ch(q))) q++;
+        if (q < endRes.offset) return {to: q};
+        if (endRes.offset > startRes.offset) {
+          const left = doc.visualOffset({from: endRes.offset, to: "left"});
+          return {to: left && left.offset >= startRes.offset ? left.offset : w.prevChar(endRes.offset)};
+        }
+        return {to: startRes.offset};
+      }
       case "g_": {
         let target = doc.lineAt({offset: bound(p)});
         if (count > 1) target = lineInfoByZeroIndex(target.line + count - 1);
         const w = view(doc, target.range[0], target.range[1]);
         return {to: w.lastNonBlank(target.range[0]), inclusive: true, far: count > 1};
       }
+      case "g$": case "gend": {
+        let anchor = bound(p);
+        if (count > 1 && hasVisualOffset) {
+          const down = visualVertical(v, anchor, true, count - 1, op);
+          if (down) anchor = bound(down.to);
+        }
+        const startRes = hasVisualOffset ? doc.visualOffset({from: anchor, to: "lineStart"}) : null;
+        const endRes = hasVisualOffset ? doc.visualOffset({from: anchor, to: "lineEnd"}) : null;
+        if (!startRes || !endRes) {
+          const cur = doc.lineAt({offset: anchor});
+          const w = view(doc, cur.range[0], cur.range[1]);
+          return {
+            to: op ? cur.range[1] : w.lastChar(cur.range[0]),
+            far: count > 1,
+            setWantCol: Infinity,
+            setVisualGoal: 1e6,
+          };
+        }
+        if (op) return {to: endRes.offset, far: count > 1};
+        let to = endRes.offset;
+        if (to > startRes.offset) {
+          const left = doc.visualOffset({from: to, to: "left"});
+          if (left && left.offset >= startRes.offset && left.offset < to) to = left.offset;
+          else to = view(doc, startRes.offset, endRes.offset).prevChar(to);
+        }
+        return {
+          to,
+          far: count > 1,
+          setWantCol: Infinity,
+          setVisualGoal: 1e6,
+        };
+      }
       case "$": case "end": {
         const cur = doc.lineAt({offset: bound(p)});
         const target = count > 1 ? lineInfoByZeroIndex(cur.line + count - 1) : cur;
         const w = view(doc, target.range[0], target.range[1]);
+        if (!op && hasVisualOffset && !isSourceMode() && target.range[1] > target.range[0]) {
+          let to = target.range[1];
+          const left = doc.visualOffset({from: to, to: "left"});
+          if (left && left.offset >= target.range[0] && left.offset < to) {
+            to = left.offset;
+            // If trailing concealed syntax (e.g. table ` |`) left us at or past
+            // the last display line's end, step onto its last visible character.
+            const rowEnd = doc.visualOffset({from: to, to: "lineEnd"});
+            if (rowEnd && rowEnd.offset >= target.range[0] && to >= rowEnd.offset) {
+              const inner = doc.visualOffset({from: rowEnd.offset, to: "left"});
+              if (inner && inner.offset >= target.range[0]) to = inner.offset;
+            }
+          } else {
+            to = w.lastChar(target.range[0]);
+          }
+          return {
+            to,
+            far: count > 1,
+            setWantCol: Infinity,
+            setVisualGoal: 1e6,
+          };
+        }
         return {
           to: op ? target.range[1] : w.lastChar(target.range[0]),
           far: count > 1,
           setWantCol: Infinity,
+          setVisualGoal: 1e6,
         };
       }
       case "w": case "W": {
@@ -641,6 +821,7 @@ export function onLoad({mardo, doc, settings}) {
     const pos = bound(at);
     state.mode = "insert";
     state.wantCol = null;
+    state.visualGoal = null;
     state.insert = {
       start: pos,
       end: pos,
@@ -755,16 +936,31 @@ export function onLoad({mardo, doc, settings}) {
     if (cmd.motion) {
       const to = move(v, p, cmd.motion, count, null, cmd.counted);
       if (!to) return {to: p};
-      if (to.vertical) state.wantCol = to.keepCol;
-      else if (to.setWantCol !== undefined) state.wantCol = to.setWantCol;
-      else state.wantCol = null;
+      if (to.vertical) {
+        state.wantCol = to.keepCol;
+        state.visualGoal = to.keepVisualGoal ?? null;
+      } else if (to.setWantCol !== undefined) {
+        state.wantCol = to.setWantCol;
+        state.visualGoal = to.setVisualGoal ?? null;
+      } else {
+        state.wantCol = null;
+        state.visualGoal = null;
+      }
       return {to: to.to};
     }
 
     const lineStart = v.lineStart(p), lineEnd = v.lineEnd(p);
     switch (cmd.simple) {
       case "i": return refuseReadOnly() ? {to: p} : {to: enterInsert(p, {count})};
-      case "a": return refuseReadOnly() ? {to: p} : {to: enterInsert(p < lineEnd ? v.nextChar(p) : lineEnd, {count})};
+      case "a": {
+        if (refuseReadOnly()) return {to: p};
+        let at = p < lineEnd ? v.nextChar(p) : lineEnd;
+        if (hasVisualOffset && !isSourceMode() && p < lineEnd) {
+          const step = doc.visualOffset({from: bound(p), to: "right"});
+          if (step && step.offset > p && step.offset <= lineEnd) at = step.offset;
+        }
+        return {to: enterInsert(at, {count})};
+      }
       case "I": return refuseReadOnly() ? {to: p} : {to: enterInsert(v.firstNonBlank(p), {count})};
       case "A": return refuseReadOnly() ? {to: p} : {to: enterInsert(lineEnd, {count})};
       case "o": {
@@ -899,9 +1095,16 @@ export function onLoad({mardo, doc, settings}) {
     if (cmd.motion) {
       const to = move(v, p, cmd.motion, cmd.count, null, cmd.counted);
       if (!to) return {to: p};
-      if (to.vertical) state.wantCol = to.keepCol;
-      else if (to.setWantCol !== undefined) state.wantCol = to.setWantCol;
-      else state.wantCol = null;
+      if (to.vertical) {
+        state.wantCol = to.keepCol;
+        state.visualGoal = to.keepVisualGoal ?? null;
+      } else if (to.setWantCol !== undefined) {
+        state.wantCol = to.setWantCol;
+        state.visualGoal = to.setVisualGoal ?? null;
+      } else {
+        state.wantCol = null;
+        state.visualGoal = null;
+      }
       return {to: to.to};
     }
     if (cmd.object) {
@@ -934,6 +1137,7 @@ export function onLoad({mardo, doc, settings}) {
       state.anchor = null;
       state.head = null;
       state.wantCol = null;
+      state.visualGoal = null;
       return {to};
     };
 
@@ -1104,7 +1308,14 @@ export function onLoad({mardo, doc, settings}) {
     if (state.mode === "insert") {
       state.expectedSelection = [bp, bp];
       state.expectedVersion = doc.version;
-      return doc.select({range: [bp, bp], align});
+      const ok = doc.select({range: [bp, bp], align});
+      const settled = doc.selection();
+      state.expectedSelection = [...settled];
+      if (state.insert && !state.insert.moved && state.insert.text === "") {
+        state.insert.start = settled[0];
+        state.insert.end = settled[0];
+      }
+      return ok;
     }
     if (state.mode === "visual" || state.mode === "visual-line") {
       const [lo, hi] = [bound(Math.min(state.anchor, bp)), bound(Math.max(state.anchor, bp))];
@@ -1119,7 +1330,11 @@ export function onLoad({mardo, doc, settings}) {
     const q = v.snap(bound(Math.min(Math.max(bp, v.from), v.lastChar(bp))));
     state.expectedSelection = [q, q];
     state.expectedVersion = doc.version;
-    return doc.select({range: [q, q], align});
+    const ok = doc.select({range: [q, q], align});
+    // Rendered Edit may canonicalize a selection off concealed markers; remember
+    // where Mardo settled so on.change doesn't treat that as a mouse click.
+    state.expectedSelection = [...doc.selection()];
+    return ok;
   }
 
   function finishInsert() {
@@ -1147,8 +1362,15 @@ export function onLoad({mardo, doc, settings}) {
     state.mode = "normal";
     state.insert = null;
     state.wantCol = null;
+    state.visualGoal = null;
     const v = view(doc, p);
-    place(p > v.lineStart(p) ? v.prevChar(p) : p);
+    const lineStart = v.lineStart(p);
+    let to = p > lineStart ? v.prevChar(p) : p;
+    if (hasVisualOffset && !isSourceMode() && p > lineStart) {
+      const step = doc.visualOffset({from: bound(p), to: "left"});
+      to = step && step.offset >= lineStart && step.offset < p ? step.offset : p;
+    }
+    place(to);
   }
 
   return {
@@ -1162,6 +1384,7 @@ export function onLoad({mardo, doc, settings}) {
         state.anchor = null;
         state.head = null;
         state.wantCol = null;
+        state.visualGoal = null;
         state.message = null;
         if (!state.disabled) state.mode = initialMode();
       },
@@ -1202,6 +1425,7 @@ export function onLoad({mardo, doc, settings}) {
         state.keys = [];
         state.prompt = null;
         state.wantCol = null;
+        state.visualGoal = null;
 
         if (sel[0] !== sel[1]) {
           const v = view(doc, sel[0], sel[1]);
@@ -1239,6 +1463,7 @@ export function onLoad({mardo, doc, settings}) {
             state.anchor = null;
             state.head = null;
             state.wantCol = null;
+            state.visualGoal = null;
             place(p);
           }
           return;
@@ -1278,7 +1503,113 @@ export function onLoad({mardo, doc, settings}) {
         }
 
         if (res.to === null) return;
-        place(res.to ?? p, res.align);
+        let to = res.to ?? p;
+        place(to, res.align);
+        // In Rendered/View modes, source-based motions (`w`/`b`/`e`/`0`/`^`) can
+        // land on a concealed token (`[`, `**`, `|`, `](url)`) or an entirely
+        // hidden line (`| --- | --- |`, code fence). Use `doc.visualOffset` to
+        // step past hidden lines and concealed-token gaps cleanly with 0 regexes.
+        if (!isSourceMode() && !isVisual && state.mode === "normal" && cmd.motion && !cmd.op) {
+          const mName = cmd.motion.m;
+          const isWordMotion = ["w", "W", "b", "B", "e", "E", "ge", "gE"].includes(mName);
+          const isForwardWord = ["w", "W", "e", "E"].includes(mName);
+          const isForward = to > p;
+          let prev = p;
+          for (let n = 0; n < 8; n++) {
+            const settled = doc.selection()[0];
+            // 1. Motion stalled because Mardo canonicalized `to` back onto `prev`.
+            if (to !== prev && settled === prev) {
+              const forward = to > prev;
+              let resumeFrom = to;
+              if (hasVisualOffset) {
+                const hop = doc.visualOffset({from: prev, to: forward ? "right" : "left"});
+                if (hop && hop.offset !== prev && (forward ? hop.offset > to : hop.offset < to)) {
+                  resumeFrom = forward ? hop.offset : Math.min(prev, view(doc, hop.offset).nextChar(hop.offset));
+                }
+              }
+              const again = run(cmd, resumeFrom);
+              if (again.to === null || (again.to ?? resumeFrom) === resumeFrom) {
+                if (resumeFrom !== to) place(resumeFrom, res.align);
+                break;
+              }
+              to = again.to ?? resumeFrom;
+              place(to, again.align);
+              continue;
+            }
+            if (!hasVisualOffset) break;
+            // 2. Motion landed on a completely hidden line (e.g. `| --- | --- |`
+            // or a code fence): check the display line at the physical line's end
+            // so leading table padding spaces on visible rows never false-positive.
+            const curLine = doc.lineAt({offset: bound(settled)});
+            const endRowEnd = curLine.range[1] > curLine.range[0]
+              ? doc.visualOffset({from: curLine.range[1], to: "lineEnd"})
+              : null;
+            const onHiddenLine = Boolean(endRowEnd && endRowEnd.offset < curLine.range[0]);
+            if (onHiddenLine) {
+              const escaped = isForward
+                ? doc.visualOffset({from: bound(settled), to: "down", goal: 0})
+                : doc.visualOffset({from: bound(settled), to: "lineEnd"});
+              if (!escaped || escaped.offset === settled) break;
+              let target = escaped.offset;
+              if (!isForward) {
+                const left = doc.visualOffset({from: target, to: "left"});
+                if (left && left.offset < target) target = left.offset;
+              }
+              prev = settled;
+              to = target;
+              place(to, res.align);
+              continue;
+            }
+            // 3. Word motion (`w`/`b`) or `0`/`^` settled on horizontal whitespace
+            // adjacent to a concealed token (e.g. `|` table divider or `](url)`).
+            const ch = settled < doc.length ? doc.readText({range: [settled, settled + 1]}) : "";
+            const isBlankChar = ch === " " || ch === "\t";
+            if (isBlankChar && (isWordMotion || mName === "0" || mName === "^" || mName === "home")) {
+              const goForward = !isWordMotion || isForwardWord;
+              if (goForward) {
+                const w = view(doc, settled);
+                let next = settled;
+                const end = w.lineEnd(settled);
+                while (next < end && (w.ch(next) === " " || w.ch(next) === "\t")) next++;
+                if (next < end && next !== settled) {
+                  prev = settled;
+                  to = next;
+                  place(to, res.align);
+                  continue;
+                }
+                if (isWordMotion && next === end && end < doc.length) {
+                  const again = run(cmd, end);
+                  if (again.to !== null && again.to !== end) {
+                    prev = settled;
+                    to = again.to;
+                    place(to, again.align);
+                    continue;
+                  }
+                }
+              } else {
+                const again = run(cmd, settled);
+                if (again.to !== null && again.to !== settled) {
+                  prev = settled;
+                  to = again.to;
+                  place(to, again.align);
+                  continue;
+                }
+              }
+            }
+            // 4. `w`/`b` landed on an invisible trailing newline after a concealed
+            // trailing pipe (`| ... |\n`): step onto the next/previous line's word.
+            if (isWordMotion && ch === "\n" && settled < doc.length && settled > curLine.range[0]) {
+              const again = run(cmd, settled);
+              if (again.to !== null && again.to !== settled) {
+                prev = settled;
+                to = again.to;
+                place(to, again.align);
+                continue;
+              }
+            }
+            break;
+          }
+        }
       },
     },
 
@@ -1297,6 +1628,7 @@ export function onLoad({mardo, doc, settings}) {
         state.mode = "normal";
         state.insert = null;
         state.wantCol = null;
+        state.visualGoal = null;
       }
       const {mode, keys, prompt: pr, line, message} = state;
       const isVisual = mode === "visual" || mode === "visual-line";

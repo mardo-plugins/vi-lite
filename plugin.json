@@ -2,7 +2,7 @@
   "api": 1,
   "id": "mardo.vi-lite",
   "name": "Vi-Lite",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "main": "main.js",
   "scope": "editor",
   "documents": ["*"],
@@ -20,6 +20,12 @@
       "title": "Start in Insert mode",
       "type": "boolean",
       "default": false
+    },
+    {
+      "id": "visualLines",
+      "title": "Move j/k by wrapped display lines",
+      "type": "boolean",
+      "default": true
     }
   ]
 }
