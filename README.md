@@ -20,7 +20,7 @@ Open [mardo.app/plugins](https://mardo.app/plugins/) or **Mardo -> Settings (`�
 mardo plugin install mardo.vi-lite
 ```
 
-**Or from GitHub Releases:** download [`mardo.vi-lite-0.9.3.zip`](https://github.com/mardo-plugins/vi-lite/releases/download/v0.9.3/mardo.vi-lite-0.9.3.zip) from [Releases](https://github.com/mardo-plugins/vi-lite/releases) and choose it in **Mardo -> Settings (`⌘,`) -> Plugins -> Install...**.
+**Or from GitHub Releases:** download [`mardo.vi-lite-0.9.4.zip`](https://github.com/mardo-plugins/vi-lite/releases/download/v0.9.4/mardo.vi-lite-0.9.4.zip) from [Releases](https://github.com/mardo-plugins/vi-lite/releases) and choose it in **Mardo -> Settings (`⌘,`) -> Plugins -> Install...**.
 
 ## What's supported
 
@@ -31,28 +31,44 @@ mardo plugin install mardo.vi-lite
   - `gj gk g0 g^ g$` (explicit wrapped visual-line motions)
   - `w b e W B E ge gE` (full Unicode word support)
   - `0 ^ $ g_` (`home` / `end`)
-  - `gg`, `G`, `<n>G`, `<n>gg`, `:<line>` (O(log N), no full-file scans)
+  - `gg`, `G`, `<n>G`, `<n>gg`, `:<line>` (absolute jumps such as `50000G` work beyond the 10,000 repeat limit)
   - `f t F T ; ,`
-  - `%` (matching `()`, `[]`, `{}`), `{ }`, `H M L`
+  - `%` (matching `()`, `[]`, `{}`), `<n>%` (percentage through the file), `{ }`, `H M L`
   - `Ctrl-D` / `Ctrl-U` (half page), `Ctrl-F` / `Ctrl-B` (full page), `zz` / `zt` / `zb` (center / top / bottom)
   - `/`, `?`, `n`, `N` (smartcase regex search, with `Ctrl-W` and `Ctrl-U` prompt editing), `*`, `#` (word under cursor)
 - **Operators & editing:**
   - `d c y > <` with motions, text objects, counts, and doubled line forms (`dd cc yy >> <<`)
   - `i a I A o O` (preserves indentation on `o`/`O`; supports counted inserts like `3i-<Esc>` and `3o-<Esc>`)
   - `x X D C Y s S r ~ J p P u Ctrl-R` (including counted `2S`, `2D`, `2C`)
-  - **Dot repeat (`.`):** repeats operators, changes with Insert text (across Backspace/IME/paste), counted inserts, `>>`/`<<`, and Visual edits; `<count>.` overrides the count (`dw` -> `3.`, `2dd` -> `3.`).
-- **Text objects:** `iw aw iW aW`, quotes (`"` `'` `` ` `` with forward-seeking and escaped-quote handling), pairs (`() [] {} <> b B` with forward-seeking and nested counts like `2ci(`), paragraphs (`ip ap`).
+  - **Dot repeat (`.`)** repeats operators, changes with Insert text (across Backspace/IME/paste), counted inserts, `>>`/`<<`, and Visual edits. `<count>.` overrides a Normal change count (`dw` → `3.`, `2dd` → `3.`). Visual repeats preserve the selected width or the original line span and ending column.
+- **Text objects** include `iw aw iW aW`, quotes (`"` `'` `` ` `` with forward-seeking and escaped-quote handling), pairs (`() [] {} <> b B` with forward-seeking and nested counts like `2ci(`), sentences (`is as`), paragraphs (`ip ap`) and nested tags (`it at`).
 - **Visual mode (`v` / `V` / `gv`):** motions, text objects, `o` (swap anchor), `d x c s y p P > < ~ u U J`. Drag-selecting with the mouse enters Visual mode on that selection; clicking returns cleanly to Normal mode.
 - **Session registers (`"`):** unnamed `""`, yank `"0`, black-hole `"_`, named `"a` to `"z` (and append `"A` to `"Z`), shared across editors in the same Mardo session.
 - **View (read-only) mode:** Navigation, search, and yanking work normally; mutating commands refuse cleanly with a reminder to press `⌘E`.
 - **Rendered Edit & wrapped display-line navigation:** `gj`/`gk`/`g0`/`g^`/`g$`, visual `j`/`k`, table column navigation (`w`/`b`/`$`/`0`/`I`/`A`), and concealed-syntax editing (`x`/`X`/`r`/`~`/`s`/`p`/`ciw`/`cw` on bold, italic, code spans, links, and images without breaking Markdown) are powered by Mardo's native `doc.visualOffset` API while Source Code mode stays 100% literal.
 
+### Case, Ex and the clipboard
+
+Use `gUiw` to capitalize a word, `guap` to lowercase a paragraph, or `2gUU` for two lines. Counts and dot repeat work with case operators. Select lines with `V` and press `:` to prefill their range.
+
+- `:s/a/b/g` replaces all literal matches on one line. Use `:%s#old/new#new/path#gi` for the document. The final delimiter is required. Omit `g` for one replacement per line. Use `&` for matched text, `\&` for a literal ampersand.
+- Start the pattern with `\v` to enable regular expressions. For example, `:%s/\v^([a-z]+)(\d+)$/\2-\1/g` turns `abc42` into `42-abc`. Use `\1` through `\9` in the replacement.
+- Search and regex substitutions support Unicode characters, classes, anchors, captures and repetition of single characters or classes. Repeated patterns run line by line with a work limit of 8 million pattern steps. Alternation is available at the top level in fixed patterns. Quantified groups, lookarounds and pattern backreferences are unsupported. Ex refuses edits over 50,000 matches. Use `Ctrl-U` to clear an overlong prompt (512 UTF-16 units).
+- Searches use logical lines up to 262,144 UTF-16 units and retain up to 100,000 cursor positions per revision. `n` and `N` step over combined accents, flags and joined emoji as a unit. The same rule applies to character motions, replacement and deletion.
+- `:sort` sorts the whole buffer. Try `:2,6sort! iu` for descending case-insensitive unique lines, or `:sort n` for numbers. `:d` deletes a line, `:%d` deletes the contents, and `:line 12` jumps to line 12. Ranges accept line numbers, `.` and `$`. Each Ex edit supports up to 20,000 lines and 262,144 UTF-16 units.
+- `"+yiw` copies a word and `"*p` pastes from the Mac clipboard. Both names use the same plain-text clipboard. Only explicit register operations (including repeats) access it. A trailing newline makes a paste linewise. A pending paste cancels if the target changes.
+
 ## Intentionally not supported
 
 - **No macros (`q` / `@`)**
-- **No system clipboard sync (`"+` / `"*`):** session registers stay separate from `⌘C` / `⌘V` (zero clipboard permission).
-- **No Ex command language (`:s`, splits, buffers, `:w`, `:q`):** Mardo owns windows/files and explicit `⌘S` save (`:<line>` works; `:w`/`:q` show a reminder).
+- **No Ex splits, buffers, `:w` or `:q`.** Mardo owns windows/files and explicit `⌘S` save (`:<line>` works; `:w`/`:q` show a reminder).
 - **No marks (`m` / `'`), Visual Block (`Ctrl-V`), or `.vimrc` remapping engine.**
+
+## Local tests
+
+Run `node test/run.mjs` and each `test/*.test.mjs` file from this folder. Use `jsc --watchdog=5000 -m` in place of `node` for Apple JavaScriptCore. Prefix the test paths with `vi-lite/` from the repository root.
+
+The edge suite replays 349 fixtures recorded with Vim 9.1, checks every named register and executes 5,000 mixed commands on 10,000 lines. It needs no Vim installation. Word operators leave text untouched if the target runs beyond the 20,000 UTF-16 units of local context on either side of the cursor.
 
 ## Acknowledgments
 

@@ -3,12 +3,12 @@
   "minMardo": "1.2.8",
   "id": "mardo.vi-lite",
   "name": "Vi-Lite",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "main": "main.js",
   "scope": "editor",
   "documents": ["*"],
   "description": "Vi-Lite modal editing for Mardo: Normal, Insert, Visual, motions, operators, text objects, counts, session registers, search, and dot repeat. Native AppKit Insert mode, 0 WebKit.",
-  "permissions": ["edit"],
+  "permissions": ["edit", "clipboard"],
   "commands": [
     {
       "id": "toggle",
